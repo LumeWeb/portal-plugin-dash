@@ -5,8 +5,8 @@ the `"dash"` key-identity handler. Users log in by signing one challenge with
 their DashPay/Dash C wallet; the signature is verified against the on-chain
 platform key via the `dash-state-oracle` service (sidecar deployment).
 
-Verified end-to-end on Dash **testnet** (throwaway identity + minimal contract
-registered, oracle queried live); **mainnet** is deferred pending funding approval.
+Verified end-to-end on Dash testnet against a live oracle; mainnet is deferred
+pending funding approval.
 
 ## How login works
 
@@ -19,10 +19,11 @@ registered, oracle queried live); **mainnet** is deferred pending funding approv
 3. The handler re-checks the nonce (single-use, TTL-bounded), binds every
    message field to the request, recovers the signer pubkey over
    `SHA256d(message)`, fetches the platform key state from the oracle, and
-   applies the §7 rules: purpose `AUTHENTICATION`, level `HIGH`, type
-   `ECDSA_SECP256K1`, not disabled/expired/expiring-within-1h, budget > 0 when
-   budgeted, contract bounds match the selected app policy. Any failure → no
-   session, generic browser error, detailed operator log. Fail closed.
+   applies the verification rules: purpose `AUTHENTICATION`, level `HIGH`,
+   type `ECDSA_SECP256K1`, not disabled or expired (or expiring within an
+   hour), budget positive when a budget is set, and contract bounds matching
+   the selected app policy. Any failure refuses the login with a generic
+   browser error and logs detail for the operator.
 
 ## Configuration
 
@@ -34,10 +35,10 @@ portal's usual sources (env, file, etcd) under the key section
 
 | Env | Meaning | Default |
 | --- | --- | --- |
-| `PORTAL__PLUGIN__DASH__SERVICE__CONFIG__ORACLE_URL` | oracle service base URL (http/https + host) — **required** | — |
+| `PORTAL__PLUGIN__DASH__SERVICE__CONFIG__ORACLE_URL` | oracle service base URL (http/https + host); required | — |
 | `PORTAL__PLUGIN__DASH__SERVICE__CONFIG__NETWORKS` | network allowlist (`mainnet`,`testnet`) | `testnet` only (fail-safe) |
 | `PORTAL__PLUGIN__DASH__SERVICE__CONFIG__CHALLENGE_TTL` | challenge lifetime, bounds 2m–5m | `3m` |
-| `PORTAL__PLUGIN__DASH__SERVICE__CONFIG__APP_CONTRACTS` | `app=<contract-id>` pairs for §7 rule 9 (forge/dashsite/pinner; siwd has no bounds). Ids must be **lowercase hex** — the oracle emits hex-normalized ids. | unset (rule skipped) |
+| `PORTAL__PLUGIN__DASH__SERVICE__CONFIG__APP_CONTRACTS` | `app=<contract-id>` pairs binding each login app to its contract for the bounds check. Ids are lowercase hex, matching the oracle's normalized output. | unset (bounds check skipped) |
 
 Invalid configuration fails closed at first use (and at portal's config
 validation): a login attempt never proceeds with a broken or missing setting.
@@ -55,18 +56,17 @@ validation): a login attempt never proceeds with a broken or missing setting.
 3. Smoke: `GET /healthz` → 200, then a manual login round-trip, or run the
    gated live tests with `DASH_ORACLE_LIVE=http://host:port` (they self-skip
    otherwise).
-4. Trust boundary (v1) is network isolation — no inbound auth on the oracle;
-   add a shared secret or mTLS before v2 if the boundary weakens.
+4. The oracle has no inbound auth in v1: network isolation is the trust
+   boundary. Add a shared secret or mTLS before widening access beyond it.
 
 ## Status
 
-- Both sign-in flows are implemented and tested: the §7 challenge pipeline
-  with real secp256k1 keypairs (a missing `public_key` from the oracle fails
-  closed), and the login-only App Connect v2 flow with ephemeral keys,
+- Both sign-in flows are implemented and tested: the challenge pipeline with
+  real secp256k1 keypairs (a missing `public_key` from the oracle refuses the
+  login), and the login-only App Connect v2 flow with ephemeral keys,
   in-memory decryption, and nothing cached beyond the pending window.
 - The oracle contract is frozen against v1; `internal/oracle/dto.go` mirrors
   it, including `public_key` for signer comparison.
-- Known gap: a positive connect sign-in cannot be tested without a wallet-side
-  responder that publishes on-chain — read-only tooling cannot stand in for a
-  wallet, so live tests cover proved absence and the identity keys listing
-  instead.
+- Known gap: a positive connect sign-in needs a wallet-side responder that
+  publishes on-chain; read-only tooling cannot stand in for a wallet, so live
+  tests cover proved absence and the identity keys listing instead.
