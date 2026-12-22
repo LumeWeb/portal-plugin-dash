@@ -483,7 +483,13 @@ func (h *Handler) VerifyProof(ctx core.Context, key string, metadata json.RawMes
 		h.logVerifyFailure(ctx, "oracle key check failed", zap.Error(err))
 		return err
 	}
-	if policyErr := EvaluateKeyPolicy(KeyFacts{Key: facts.Key, RemainingBudget: facts.RemainingBudget, App: m.App}, rt.resolved.AppContracts, time.Now()); policyErr != nil {
+	// §7 rule 9 app policy is server-side truth, not client metadata: this
+	// plugin is Pinner's SSO, so bounds configured for pinner apply to every
+	// challenge-flow login. Omitting or claiming another app in the metadata
+	// cannot opt a caller out of the operator's bounds restriction (same
+	// stance as the connect flow, which pins AppPolicy to pinner).
+	policyApp := config.AppPinner
+	if policyErr := EvaluateKeyPolicy(KeyFacts{Key: facts.Key, RemainingBudget: facts.RemainingBudget, App: policyApp}, rt.resolved.AppContracts, time.Now()); policyErr != nil {
 		h.logVerifyFailure(ctx, "key-state policy rejected the key", zap.Error(policyErr))
 		return policyErr
 	}

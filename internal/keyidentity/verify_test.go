@@ -14,8 +14,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.lumeweb.com/portal-plugin-dash/internal/config"
 	"go.lumeweb.com/portal-plugin-dash/internal/oracle"
 	"go.lumeweb.com/portal/core"
+	corekeyidentity "go.lumeweb.com/portal/core/keyidentity"
 )
 
 // validKeyFacts is a oracle Key that passes every §7 policy rule.
@@ -342,4 +344,55 @@ func TestParseChallengeMessageRoundTrip(t *testing.T) {
 
 	_, err = parseChallengeMessage("random text without fields")
 	assert.ErrorIs(t, err, ErrBadProofPayload)
+}
+
+// TestVerifyProofBoundsCannotBeOptedOut proves §7 rule 9 is server-side: when
+// app_contracts configures pinner, every challenge-flow login is checked
+// against it — a metadata that omits the app or claims siwd cannot skip it.
+func TestVerifyProofBoundsCannotBeOptedOut(t *testing.T) {
+	contractHex := strings.Repeat("ab", 32)
+	cfg := &config.Config{OracleURL: "http://dash-oracle.internal:8080", Networks: "testnet", AppContracts: "pinner=" + contractHex}
+	resolved, err := cfg.Resolve()
+	require.NoError(t, err)
+	client, err := oracle.New(cfg.OracleURL)
+	require.NoError(t, err)
+	rt := &runtime{resolved: resolved, client: client}
+
+	h := New(corekeyidentity.DomainResolverFunc(func(_ core.Context) string { return "pinner.xyz" }))
+	h.resolveFunc = func(_ core.Context) (*runtime, error) { return rt, nil }
+	t.Cleanup(func() { _ = h.Close() })
+
+	id := testIdentity(t, 0x88)
+	priv, err := btcec.NewPrivateKey()
+	require.NoError(t, err)
+
+	mdNoApp := json.RawMessage(`{"network":"testnet","key_id":5}`)
+	mdSiwd := json.RawMessage(`{"network":"testnet","key_id":5,"app":"siwd"}`)
+
+	unbounded := validKeyFacts()
+	unbounded.PubKeyHex = compressedPubKeyHex(priv.PubKey())
+	h.lookupKey = func(core.Context, string, string, uint32) (keyFacts, error) { return unbounded, nil }
+
+	// Omitting the app cannot opt out of the operator's bounds.
+	payload, _ := issueAndSign(t, h, id, mdNoApp, priv)
+	proof, err := json.Marshal(payload)
+	require.NoError(t, err)
+	assert.ErrorIs(t, h.VerifyProof(nil, id, mdNoApp, proof), ErrContractBoundsMatch)
+
+	// Claiming siwd does not opt out either.
+	payload2, _ := issueAndSign(t, h, id, mdSiwd, priv)
+	proof2, err := json.Marshal(payload2)
+	require.NoError(t, err)
+	assert.ErrorIs(t, h.VerifyProof(nil, id, mdSiwd, proof2), ErrContractBoundsMatch)
+
+	// Sanity: a key bounded to the configured contract passes the same path.
+	bounded := validKeyFacts()
+	bounded.PubKeyHex = unbounded.PubKeyHex
+	bounded.Key.ContractBounds = json.RawMessage(`{"$type":"singleContract","id":"` + contractHex + `"}`)
+	h.lookupKey = func(core.Context, string, string, uint32) (keyFacts, error) { return bounded, nil }
+
+	payload3, _ := issueAndSign(t, h, id, mdNoApp, priv)
+	proof3, err := json.Marshal(payload3)
+	require.NoError(t, err)
+	require.NoError(t, h.VerifyProof(nil, id, mdNoApp, proof3))
 }
