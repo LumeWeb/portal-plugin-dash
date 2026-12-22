@@ -224,16 +224,36 @@ func TestStoreSingleUseAndExpiry(t *testing.T) {
 	assert.False(t, found, "expired challenges must not verify")
 }
 
-func TestStoreCapacityFailsClosed(t *testing.T) {
+// TestStoreEvictsOldestAtCapacity proves a flood of issuances degrades
+// in-flight logins instead of denying every login: at capacity the oldest
+// live entry is evicted to make room, and Take still only returns present,
+// unexpired nonces.
+func TestStoreEvictsOldestAtCapacity(t *testing.T) {
 	store := NewMemoryDashChallengeStore()
-	store.maxEntries = 3 // test-only override; production uses DefaultMaxChallengeEntries
+	store.maxEntries = 3 // test-only override; production uses defaultMaxChallengeEntries
 	t.Cleanup(func() { _ = store.Close() })
 	ctx := context.Background()
 
-	future := time.Now().Add(time.Hour)
+	base := time.Now()
+	future := base.Add(time.Hour)
 	for i := 0; i < 3; i++ {
-		require.NoError(t, store.Set(ctx, string(rune('a'+i)), ChallengeEntry{ExpiresAt: future}, time.Hour))
+		require.NoError(t, store.Set(ctx, string(rune('a'+i)), ChallengeEntry{
+			IdentityID: string(rune('a' + i)),
+			IssuedAt:   base.Add(time.Duration(i) * time.Second),
+			ExpiresAt:  future,
+		}, time.Hour))
 	}
-	err := store.Set(ctx, "overflow", ChallengeEntry{ExpiresAt: future}, time.Hour)
-	assert.Error(t, err, "capacity exceeded must reject rather than evict live nonces")
+
+	require.NoError(t, store.Set(ctx, "d", ChallengeEntry{
+		IdentityID: "d", IssuedAt: base.Add(3 * time.Second), ExpiresAt: future,
+	}, time.Hour), "capacity must evict the oldest entry, not refuse the write")
+
+	_, found, err := store.Take(ctx, "a")
+	require.NoError(t, err)
+	assert.False(t, found, "oldest entry must be evicted at capacity")
+	for _, nonce := range []string{"b", "c", "d"} {
+		_, found, err = store.Take(ctx, nonce)
+		require.NoError(t, err)
+		assert.True(t, found, "newer entries survive eviction (%q)", nonce)
+	}
 }

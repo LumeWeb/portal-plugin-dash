@@ -2,7 +2,6 @@ package keyidentity
 
 import (
 	"context"
-	"fmt"
 	"sync"
 	"time"
 )
@@ -89,14 +88,28 @@ func (m *memoryDashChallengeStore) purgeExpired() {
 }
 
 // Set stores a challenge. Expired entries are purged first; if the store is
-// still at capacity the write is rejected rather than evicting a live nonce
-// an in-flight verification may need (fail closed).
+// still at capacity the oldest live entries are evicted to make room. The
+// issuance route is public, so refusing writes at capacity would let a flood
+// of challenges deny every login outright; eviction degrades instead — an
+// evicted user's verify fails closed and they retry. Security decisions stay
+// fail closed: Take only ever returns a nonce that is present and unexpired.
 func (m *memoryDashChallengeStore) Set(_ context.Context, nonce string, entry ChallengeEntry, _ time.Duration) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.purgeExpiredLocked()
-	if len(m.entries) >= m.maxEntries {
-		return fmt.Errorf("dash: challenge store capacity exceeded")
+	for len(m.entries) >= m.maxEntries {
+		oldest := ""
+		var oldestAt time.Time
+		first := true
+		for k, e := range m.entries {
+			if first || e.IssuedAt.Before(oldestAt) {
+				oldest, oldestAt, first = k, e.IssuedAt, false
+			}
+		}
+		if oldest == "" {
+			break // defensive: nothing evictable (maxEntries <= 0 misconfig)
+		}
+		delete(m.entries, oldest)
 	}
 	m.entries[nonce] = entry
 	return nil
