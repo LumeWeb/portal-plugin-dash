@@ -1,0 +1,5 @@
+# Markdown policy: only README.md and AGENTS.md are tracked; planning
+# and exploration notes stay outside the repository.
+*.md
+!README.md
+!AGENTS.md
