@@ -71,6 +71,9 @@ const (
 	maxRStringLen  = 1366
 	maxLabelLen    = 64
 	maxAuthBinding = 4
+	// maxAuthBindingNameLen keeps a documentType binding's encoded value
+	// (51 bytes of envelope + name) inside the one-byte TLV length field.
+	maxAuthBindingNameLen = 204
 )
 
 // AuthBinding is one requested AUTH_BINDING grant.
@@ -184,6 +187,9 @@ func EncodeRequest(p RequestParams) ([]byte, error) {
 		if b.Kind == KindDocumentType && b.Name == "" {
 			return nil, fmt.Errorf("%w: documentType binding %d requires a name", ErrInvalidRequest, i)
 		}
+		if len(b.Name) > maxAuthBindingNameLen {
+			return nil, fmt.Errorf("%w: binding %d name exceeds %d bytes", ErrInvalidRequest, i, maxAuthBindingNameLen)
+		}
 		if b.Kind != KindDocumentType && b.Name != "" {
 			return nil, fmt.Errorf("%w: binding %d of kind %d must not carry a name", ErrInvalidRequest, i, b.Kind)
 		}
@@ -202,24 +208,36 @@ func EncodeRequest(p RequestParams) ([]byte, error) {
 
 	// TLVs in ascending type order.
 	if len(p.IdentityHint) == 32 {
-		writeTLV(&sb, tlvIdentityHint, p.IdentityHint)
+		if err := writeTLV(&sb, tlvIdentityHint, p.IdentityHint); err != nil {
+			return nil, err
+		}
 	}
 	for _, b := range p.Bindings {
-		writeTLV(&sb, tlvAuthBinding, encodeAuthBinding(b))
+		if err := writeTLV(&sb, tlvAuthBinding, encodeAuthBinding(b)); err != nil {
+			return nil, err
+		}
 	}
 	if len(p.ConnectionID) == 16 {
-		writeTLV(&sb, tlvConnectionID, p.ConnectionID)
+		if err := writeTLV(&sb, tlvConnectionID, p.ConnectionID); err != nil {
+			return nil, err
+		}
 	}
 	for _, e := range p.EncBindings {
 		val := make([]byte, 0, 33)
 		val = append(val, e.ContractID...)
 		val = append(val, e.Purpose)
-		writeTLV(&sb, tlvEncBinding, val)
+		if err := writeTLV(&sb, tlvEncBinding, val); err != nil {
+			return nil, err
+		}
 	}
 	if p.Mode == 1 {
-		writeTLV(&sb, tlvMode, []byte{1})
+		if err := writeTLV(&sb, tlvMode, []byte{1}); err != nil {
+			return nil, err
+		}
 	}
-	writeTLV(&sb, tlvCreatedAt, putU64BE(p.CreatedAtMs))
+	if err := writeTLV(&sb, tlvCreatedAt, putU64BE(p.CreatedAtMs)); err != nil {
+		return nil, err
+	}
 
 	body := []byte(sb.String())
 	if len(body) > maxRBodyLen {
@@ -243,10 +261,17 @@ func encodeAuthBinding(b AuthBinding) []byte {
 	return out
 }
 
-func writeTLV(sb *strings.Builder, tlvType byte, value []byte) {
+// writeTLV appends type ‖ len(value) ‖ value. The length field is a single
+// byte in the DIP framing, so values over 255 bytes are refused rather than
+// silently wrapped.
+func writeTLV(sb *strings.Builder, tlvType byte, value []byte) error {
+	if len(value) > 255 {
+		return fmt.Errorf("%w: TLV value is %d bytes, max 255", ErrInvalidRequest, len(value))
+	}
 	sb.WriteByte(tlvType)
 	sb.WriteByte(byte(len(value)))
 	sb.WriteString(string(value))
+	return nil
 }
 
 // putU64BE renders v as eight big-endian bytes.

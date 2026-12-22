@@ -160,6 +160,10 @@ func TestEncodeRequestValidation(t *testing.T) {
 		{"documentType without name", func(p *RequestParams) {
 			p.Bindings[0].Kind = KindDocumentType
 		}},
+		{"documentType name too long", func(p *RequestParams) {
+			p.Bindings[0].Kind = KindDocumentType
+			p.Bindings[0].Name = strings.Repeat("n", 205)
+		}},
 		{"group without budget", func(p *RequestParams) {
 			p.Bindings[0].Kind = KindContractGroup
 			p.Bindings[0].TotalBudget = 0
@@ -188,5 +192,43 @@ func TestConnectURILimits(t *testing.T) {
 	}
 	if _, err := ConnectURI("bitcoin", body, ""); err == nil {
 		t.Fatal("expected unknown network error")
+	}
+}
+
+// TestEncodeRequestBindingNameBound checks the boundary: a documentType name
+// of exactly maxAuthBindingNameLen bytes encodes; one byte more is refused.
+func TestEncodeRequestBindingNameBound(t *testing.T) {
+	v := loadVectors(t)
+	_, appPub := btcec.PrivKeyFromBytes(mustHex(t, v.Inputs.AppEphemeralPrivateKey))
+	params := RequestParams{
+		AppEphPub:   appPub.SerializeCompressed(),
+		AppID:       mustBase58(t, v.Inputs.AppID),
+		Label:       "Pinner",
+		CreatedAtMs: uint64(v.Inputs.CreatedAt),
+		Bindings: []AuthBinding{{
+			Kind:          KindDocumentType,
+			SecurityLevel: LevelHigh,
+			ContractID:    mustBase58(t, v.Inputs.DashpayContractID),
+			Name:          strings.Repeat("n", 204),
+		}},
+	}
+	if _, err := EncodeRequest(params); err != nil {
+		t.Fatalf("204-byte name must encode: %v", err)
+	}
+	params.Bindings[0].Name = strings.Repeat("n", 205)
+	if _, err := EncodeRequest(params); err == nil {
+		t.Fatal("205-byte name must be refused")
+	}
+}
+
+// TestWriteTLVLengthGuard proves the encoder refuses values that would wrap
+// the one-byte length field instead of truncating silently.
+func TestWriteTLVLengthGuard(t *testing.T) {
+	var sb strings.Builder
+	if err := writeTLV(&sb, tlvIdentityHint, make([]byte, 255)); err != nil {
+		t.Fatalf("255-byte value must encode: %v", err)
+	}
+	if err := writeTLV(&sb, tlvIdentityHint, make([]byte, 256)); err == nil {
+		t.Fatal("256-byte value must be refused")
 	}
 }
